@@ -199,17 +199,15 @@ func (m *Map[K, V]) computeAndResolve(idx *index[K, V], pb *PrimaryBucket[K, V],
 	value, save := fn()
 
 	var entry *Entry[K, V]
-	// The owned Shadow slot changes by +1 on commit or -2 on abort.
-	stateDelta := int64(SlotInvalid - SlotShadow)
+	state := uint8(SlotInvalid)
 	if save {
 		entry = &Entry[K, V]{Key: key, Value: value}
 		// Publish the entry before making the slot Valid, as in Insert.
 		atomicStoreSlotVal(slot, entry)
-		stateDelta = SlotValid - SlotShadow
+		state = SlotValid
 	}
 
 	relocated := false
-	delta := Header((stateDelta << (uint(slotIndex*2) & 63)) + 1<<versionShift)
 	for {
 		hLoop := atomicLoadHeader(&pb.Header)
 		switch hLoop.getBinState() {
@@ -221,14 +219,13 @@ func (m *Map[K, V]) computeAndResolve(idx *index[K, V], pb *PrimaryBucket[K, V],
 					panic("dlht: LoadOrCompute claim lost during resize relocation")
 				}
 				relocated = false
-				delta = Header((stateDelta << (uint(slotIndex*2) & 63)) + 1<<versionShift)
 				if entry != nil {
 					atomicStoreSlotVal(slot, entry)
 				}
 			}
 			// Resolve only against NoTransfer. Committing during transfer
 			// could lose the value; after transfer we must find the carried claim.
-			if atomicCASHeader(&pb.Header, hLoop, hLoop+delta) {
+			if atomicCASHeader(&pb.Header, hLoop, hLoop.setSlotStateAndVersion(slotIndex, state)) {
 				return value, false
 			}
 			cpu.Yield() // back off after a failed resolve
